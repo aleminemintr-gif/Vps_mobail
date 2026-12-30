@@ -1,0 +1,75 @@
+# vps_mobail: Android in a container, driven by an HTTP API and an MCP server.
+#
+#   cp .env.example .env      # then edit if you want another Android version
+#   ./docker/preflight.sh     # tells you whether this kernel can run Android at all
+#   docker compose up -d
+#
+# Two services, on purpose: the Android image is redroid (a full Android in one
+# container), and the API is the small Debian image that owns the X11 instances and
+# talks to Android over adb. They are separate because Android has to be privileged
+# and the API does not.
+name: vps-mobail
+
+services:
+  android:
+    image: ${ANDROID_IMAGE:-redroid/redroid:11.0.0-latest}
+    restart: unless-stopped
+    # redroid creates its own binder devices inside the container, and that needs
+    # privilege. Nothing else in this stack is privileged.
+    privileged: true
+    security_opt:
+      - label=disable
+    volumes:
+      - android-data:/data
+    ports:
+      # published so you can also drive Android with adb from the host:
+      #   adb connect 127.0.0.1:$ADB_PORT
+      - "${ADB_PORT:-5555}:5555"
+    command:
+      - androidboot.redroid_gpu_mode=${REDROID_GPU_MODE:-guest}
+      - androidboot.redroid_width=${ANDROID_WIDTH:-720}
+      - androidboot.redroid_height=${ANDROID_HEIGHT:-1280}
+      - androidboot.redroid_dpi=${ANDROID_DPI:-320}
+    healthcheck:
+      test: ["CMD-SHELL", "getprop sys.boot_completed 2>/dev/null | tr -d '\\r' | grep -qx 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 90s
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: ${API_IMAGE:-vps-mobail/api:local}
+    restart: unless-stopped
+    depends_on:
+      android:
+        condition: service_healthy
+    environment:
+      # adb to the Android container by service name, not 127.0.0.1
+      VPS_MOBAIL_ADB_SERIAL: ${ANDROID_ADB_HOST:-android}:5555
+      # leave both empty to generate fresh tokens on first start
+      VPS_MOBAIL_TOKEN_READ: ${VPS_MOBAIL_TOKEN_READ:-}
+      VPS_MOBAIL_TOKEN_ACT: ${VPS_MOBAIL_TOKEN_ACT:-}
+    ports:
+      - "${API_BIND:-127.0.0.1}:${API_PORT:-8787}:8787"
+      # one VNC port and one noVNC port per Linux instance, 5901/6081, 5902/6082, ...
+      - "${API_BIND:-127.0.0.1}:${VNC_PORT_FIRST:-5901}-${VNC_PORT_LAST:-5910}:5901-5910"
+      - "${API_BIND:-127.0.0.1}:${WEB_PORT_FIRST:-6081}-${WEB_PORT_LAST:-6090}:6081-6090"
+    volumes:
+      - api-data:/var/lib/vps_mobail
+      - api-conf:/etc/vps_mobail
+      - api-log:/var/log/vps_mobail
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/vps-mobail-healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 20s
+
+volumes:
+  android-data:
+  api-data:
+  api-conf:
+  api-log:

@@ -27,6 +27,9 @@
 | `mcp.py` | غلاف MCP رقيق فوق الـAPI ليربطه أي وكيل |
 | `apps.json` | تعريفات البرامج المتاحة |
 | `systemd/` | وحدتا الخدمة: الـAPI وجلسة أندرويد |
+| `docker-compose.yml` | تشغيل الحزمة كاملة بأمر واحد: أندرويد (redroid) + الـAPI، مع الأحجام والمنافذ والفحص الصحي |
+| `docker/` | `Dockerfile` لصورة الـAPI، و`preflight.sh` يفحص النواة وDocker قبل التشغيل، و`entrypoint.sh` ينشئ الرموز |
+| `skills/vps-mobail/` | مهارة جاهزة لأي وكيل: `SKILL.md` يشرح التشغيل والحدود، ومعه `vmctl.sh` و`smoke.sh` |
 | `LICENSE` | MIT |
 
 ## ما تم اختباره فعلاً (وليس نظرياً)

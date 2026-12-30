@@ -12,11 +12,14 @@ CONF = os.environ.get("VPS_MOBAIL_CONF", "/etc/vps_mobail")
 APPS = os.path.join(CONF, "apps.json")
 TOKENS = os.path.join(CONF, "tokens.json")
 LOG = os.environ.get("VPS_MOBAIL_LOG", "/var/log/vps_mobail/api.log")
+LOG_DIR = os.path.dirname(LOG)
 INST = os.path.join(ROOT, "instances")
 DISPLAY_BASE = int(os.environ.get("VPS_MOBAIL_DISPLAY_BASE", "101"))
 VNC_BASE = int(os.environ.get("VPS_MOBAIL_VNC_BASE", "5901"))
 WEB_BASE = int(os.environ.get("VPS_MOBAIL_WEB_BASE", "6081"))
-ADB = ["adb", "-s", "127.0.0.1:5555"]
+ADB_SERIAL = os.environ.get("VPS_MOBAIL_ADB_SERIAL", "127.0.0.1:5555")
+ADB = ["adb", "-s", ADB_SERIAL]
+_adb_ready = False
 
 os.makedirs(INST, exist_ok=True)
 os.makedirs(os.path.dirname(LOG), exist_ok=True)
@@ -54,6 +57,19 @@ def run(cmd, **kw):
     kw.setdefault("stderr", subprocess.PIPE)
     kw.setdefault("timeout", 60)
     return subprocess.run(cmd, **kw)
+
+
+def adb_prepare():
+    """Connect the local adb server to a TCP Android (redroid in Docker) once per process."""
+    global _adb_ready
+    if _adb_ready:
+        return
+    if ":" in ADB_SERIAL:
+        try:
+            run(["adb", "connect", ADB_SERIAL], timeout=20)
+        except Exception:
+            pass
+    _adb_ready = True
 
 
 def free_display():
@@ -143,7 +159,7 @@ def start_instance(iid):
     env["XDG_RUNTIME_DIR"] = os.path.join(d, "run")
     os.makedirs(env["XDG_RUNTIME_DIR"], exist_ok=True)
     os.chmod(env["XDG_RUNTIME_DIR"], 0o700)
-    logfile = os.path.join("/var/log/vps_mobail", iid + ".log")
+    logfile = os.path.join(LOG_DIR, iid + ".log")
 
     if prog["kind"] == "x11":
         disp = st.get("display") or free_display()
@@ -165,15 +181,23 @@ def start_instance(iid):
         st.update({"display": disp, "vnc_port": vnc, "web_port": web, "pids": pids,
                    "pid": pids["app"], "running": True, "started_at": time.time(),
                    "log": logfile})
-    else:  # android app on the single waydroid session
+    else:  # android app: adb to the redroid container or the local waydroid session
+        adb_prepare()
         pkg = prog["package"]
         res = run(ADB + ["shell", "cmd", "package", "resolve-activity", "--brief", pkg], timeout=30)
         act = (res.stdout.decode(errors="replace").strip().splitlines() or [""])[-1].strip()
         if "/" not in act:
             raise RuntimeError("cannot resolve launcher activity for " + pkg + ": " + act)
-        r = run(ADB + ["shell", "am", "start", "-W", "-n", act], timeout=60)
-        if r.returncode != 0 or b"Error" in r.stdout:
-            raise RuntimeError(r.stdout.decode(errors="replace")[-300:])
+        # `am start -W` hangs on Android 9, so start without -W and confirm the process instead.
+        r = run(ADB + ["shell", "am", "start", "-n", act], timeout=60)
+        out = r.stdout.decode(errors="replace")
+        if r.returncode != 0 or "Error" in out:
+            raise RuntimeError(out[-300:])
+        for _ in range(20):
+            p = run(ADB + ["shell", "pidof", pkg], timeout=15)
+            if p.returncode == 0 and p.stdout.strip():
+                break
+            time.sleep(1)
         st.update({"running": True, "activity": act, "started_at": time.time(), "log": logfile})
     write_state(iid, st)
     return st
@@ -204,6 +228,7 @@ def stop_instance(iid):
                 except Exception:
                     pass
     else:
+        adb_prepare()
         run(ADB + ["shell", "am", "force-stop", prog.get("package", "")])
     st.update({"running": False, "stopped_at": time.time(), "pids": {}, "pid": None})
     write_state(iid, st)
@@ -249,8 +274,29 @@ def screenshot(iid):
     if prog.get("kind") == "x11":
         r = run(["import", "-display", ":%d" % st["display"], "-window", "root", "png:-"], timeout=30)
         return r.stdout
+    adb_prepare()
     r = run(ADB + ["exec-out", "screencap", "-p"], timeout=60)
     return r.stdout
+
+
+def android_backend():
+    forced = os.environ.get("VPS_MOBAIL_ANDROID_BACKEND")
+    if forced:
+        return forced
+    try:
+        wd = run(["waydroid", "status"], timeout=15)
+        if wd.returncode == 0 and b"RUNNING" in wd.stdout:
+            return "waydroid"
+    except Exception:
+        pass
+    try:
+        adb_prepare()
+        r = run(ADB + ["shell", "getprop", "sys.boot_completed"], timeout=10)
+        if r.returncode == 0 and r.stdout.strip() == b"1":
+            return "redroid"
+    except Exception:
+        pass
+    return "none"
 
 
 def host_health():
@@ -261,14 +307,19 @@ def host_health():
             mem[k] = int(v.split()[0])
     du = shutil.disk_usage("/")
     load = os.getloadavg()
-    wd = run(["waydroid", "status"], timeout=15)
+    try:
+        wd = run(["waydroid", "status"], timeout=15)
+        wd_text = wd.stdout.decode(errors="replace").strip() if wd.returncode == 0 else "unavailable"
+    except Exception:
+        wd_text = "unavailable"
     return {
         "load1": load[0], "load5": load[1],
         "mem_total_mb": mem["MemTotal"] // 1024,
         "mem_available_mb": mem["MemAvailable"] // 1024,
         "disk_total_gb": round(du.total / 1e9, 1),
         "disk_free_gb": round(du.free / 1e9, 1),
-        "waydroid": wd.stdout.decode(errors="replace").strip() if wd.returncode == 0 else "unavailable",
+        "waydroid": wd_text,
+        "backend": android_backend(),
         "instances_running": sum(1 for i in list_instances() if i["running"]),
         "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }
@@ -389,8 +440,8 @@ class Handler(BaseHTTPRequestHandler):
                 b = self._body()
                 st = read_state(iid)
                 prog = programs().get(st["program"], {})
+                env = os.environ.copy()
                 if prog.get("kind") == "x11":
-                    env = os.environ.copy()
                     env["DISPLAY"] = ":%d" % st["display"]
                     if action == "click":
                         cmd = ["xdotool", "mousemove", str(int(b.get("x", 0))), str(int(b.get("y", 0))),
@@ -400,13 +451,14 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         cmd = ["xdotool", "key", "--", str(b.get("keys", "Return"))]
                 else:
+                    adb_prepare()
                     if action == "click":
                         cmd = ADB + ["shell", "input", "tap", str(int(b.get("x", 0))), str(int(b.get("y", 0)))]
                     elif action == "type":
                         txt = str(b.get("text", "")).replace(" ", "%s")
                         cmd = ADB + ["shell", "input", "text", txt]
                     else:
-                        cmd = ADB + ["shell", "input", "keyevent", str(b.get("key", "KEYCODE_ENTER"))]
+                        cmd = ADB + ["shell", "input", "keyevent", str(b.get("key") or b.get("keys") or "KEYCODE_ENTER")]
                 r = run(cmd, timeout=30, env=env)
                 return 200, {"ok": r.returncode == 0, "stderr": r.stderr.decode(errors="replace")[:500]}, J
             return 404, {"error": "not_found", "detail": "/".join(parts)}, J
