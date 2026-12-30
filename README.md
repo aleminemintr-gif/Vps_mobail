@@ -14,6 +14,21 @@
 وفوقهما **API** واحد و**MCP** رقيق فوقه، فيستطيع أي وكيل تشغيل برنامج، أخذ صورة
 للشاشة، النقر، الكتابة، قراءة السجلات، وقياس صحة الجهاز — بأدوات لا بأوامر شل.
 
+## ما في هذا المستودع
+
+| الملف | ما يجيب عنه |
+| --- | --- |
+| `README.md` | هذا الملف: ما المشروع، وما يحتاجه، وكيف يُثبَّت ويُشغَّل ويُلغى |
+| `MEASUREMENTS.md` | الأرقام المقاسة على جهاز حقيقي: ذاكرة، قرص، زمن إقلاع |
+| `LIMITS.md` | ما لا يعمل، صريحاً، وما لم يُختبر إطلاقاً |
+| `setup.sh` | تثبيت الطبقة الأولى، و`--android` يضيف Waydroid |
+| `android-up.sh` | إقلاع جلسة أندرويد بلا شاشة: binderfs، sway، wayvnc، الجلسة |
+| `api.py` | الـAPI: نسخ، صور، نقر، كتابة، سجلات، صحة |
+| `mcp.py` | غلاف MCP رقيق فوق الـAPI ليربطه أي وكيل |
+| `apps.json` | تعريفات البرامج المتاحة |
+| `systemd/` | وحدتا الخدمة: الـAPI وجلسة أندرويد |
+| `LICENSE` | MIT |
+
 ## ما تم اختباره فعلاً (وليس نظرياً)
 
 كل ما في هذا الملف نُفّذ على جهاز اختبار حقيقي: Debian 13، 4 vCPU، 8 غيغا رام،
@@ -48,6 +63,24 @@ grep -E 'CONFIG_ANDROID_BINDER' /boot/config-$(uname -r)
 - إن لم تكن النواة تدعم binder فلا حيلة: غيّر النواة أو المزوّد. لا حزمة تضيفه.
 
 الطبقة الأولى (لينكس فقط) لا تحتاج binder إطلاقاً، وتعمل على أي نواة.
+
+### إن لم يكن في نواتك binder، بالترتيب
+
+1. **Ubuntu 22.04/24.04:** الوحدة موجودة في حزمة إضافية:
+
+   ```bash
+   sudo apt-get install -y linux-modules-extra-$(uname -r)
+   sudo modprobe binder_linux && lsmod | grep binder
+   ```
+
+   ثم أعد تشغيل الخادم وتأكد من `CONFIG_ANDROID_BINDER_IPC=m` مع تحميل الوحدة.
+2. **Debian:** نواة التوزيع كثيراً ما تُبنى بلا binder. إن كان مزوّدك يعطي نواة بديلة
+   فيها binder فاستخدمها (على جهاز الاختبار كانت نواة المزوّد بهذه الصفة).
+3. **مزوّد آخر:** اسأل قبل الدفع. الأمر أعلاه على الجهاز نفسه هو الفصل الوحيد في
+   القضية، ولا يقبل جدالاً.
+
+لا حزمة تُضيف binder إلى نواة لم تُبنَ به. إن كانت نواتك بلا binder فالحل تغيير
+النواة أو تغيير المزوّد، لا تغيير الحزمة.
 
 ## التركيب في عشر دقائق
 
@@ -214,6 +247,77 @@ sudo ./android-up.sh                           # الجلسة والشاشة (أ
 انظر [LIMITS.md](LIMITS.md). باختصار: تطبيقات ARM على خادم x86 لا تعمل، تطبيقات
 تعتمد على كرت شاشة أو Google Play ناقصة، الإشعارات لا تصل إلى خارج أندرويد،
 وجلسة أندرويد واحدة لكل جهاز (تعدد جلسات Waydroid لم يُنجز هنا).
+
+## إلغاء التثبيت
+
+بالترتيب. كل ما أضافه `setup.sh` مذكور هنا، ولا شيء آخر.
+
+**١) أوقف الخدمات وأزل وحداتها**
+
+```bash
+sudo systemctl disable --now vps-mobail-android vps-mobail-api
+sudo systemctl disable --now waydroid-container 2>/dev/null || true
+sudo rm -f /etc/systemd/system/vps-mobail-api.service \
+           /etc/systemd/system/vps-mobail-android.service
+sudo systemctl daemon-reload
+sudo systemctl reset-failed
+```
+
+**٢) اقتل ما أطلقته الخدمة من عمليات، إن بقي**
+
+الشاشات تبدأ من `:101`، وكل نسخة لها شاشتها ومنفذها.
+
+```bash
+sudo pkill -f 'waydroid session' 2>/dev/null || true
+sudo pkill -f 'wayvnc 127.0.0.1' 2>/dev/null || true
+sudo pkill -f 'sway -c /tmp/empty-sway.conf' 2>/dev/null || true
+sudo pkill -f 'Xvfb :10' 2>/dev/null || true
+sudo pkill -f 'x11vnc -display :10' 2>/dev/null || true
+sudo pkill -f 'websockify --web /usr/share/novnc' 2>/dev/null || true
+```
+
+**٣) احذف الملفات والبيانات**
+
+`/etc/vps_mobail/tokens.plain` فيه رموزك بصريحها. لا تحذفه قبل أن تتأكد أنك لا
+تحتاجه، واحذفه مع الباقي حين تنتهي.
+
+```bash
+sudo rm -rf /opt/vps_mobail /etc/vps_mobail /var/lib/vps_mobail /var/log/vps_mobail
+```
+
+**٤) أزل أندرويد وصورته (٢٫٣ غيغا)**
+
+```bash
+sudo waydroid session stop 2>/dev/null || true
+sudo rm -rf /var/lib/waydroid
+sudo umount /dev/binderfs 2>/dev/null || true
+sudo rm -rf /run/waydroid-runtime /dev/binderfs
+sudo rm -f /dev/binder /dev/hwbinder /dev/vndbinder
+sudo rm -f /tmp/empty-sway.conf /tmp/sway.log /tmp/wayvnc.log \
+           /tmp/dbus.out /tmp/waydroid-session.log
+```
+
+**٥) أزل مستودع Waydroid من apt** (إن أضفته بـ`setup.sh --android`)
+
+```bash
+sudo rm -f /etc/apt/sources.list.d/waydroid.list /usr/share/keyrings/waydroid.gpg
+sudo apt-get update -qq
+```
+
+**٦) الحزم، إن أردت** — تحقّق أولاً أن غيرك لا يستخدمها:
+
+```bash
+sudo apt-get purge -y waydroid sway wayvnc xvfb x11vnc novnc websockify xdotool xterm
+sudo apt-get autoremove -y
+```
+
+**٧) تحقّق أن شيئاً لم يبق**
+
+```bash
+systemctl list-units --all | grep -i vps-mobail   # يجب ألا يطبع شيئاً
+ls /opt/vps_mobail /etc/vps_mobail /var/lib/vps_mobail 2>&1   # لا شيء
+ss -ltnp | grep -E '8787|5901|6081'               # لا شيء يستمع
+```
 
 ## الترخيص
 
