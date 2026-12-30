@@ -1,0 +1,8 @@
+{
+  "programs": [
+    {"id": "xterm", "kind": "x11", "title": "Terminal", "cmd": ["xterm", "-fa", "Monospace", "-fs", "12"], "geometry": "1024x768x24"},
+    {"id": "xclock", "kind": "x11", "title": "Clock", "cmd": ["xclock", "-update", "1"], "geometry": "1024x768x24"},
+    {"id": "xeyes", "kind": "x11", "title": "Eyes", "cmd": ["xeyes"], "geometry": "1024x768x24"},
+    {"id": "fdroid", "kind": "android", "title": "F-Droid (Android)", "package": "org.fdroid.fdroid"}
+  ]
+}

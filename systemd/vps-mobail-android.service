@@ -1,0 +1,13 @@
+[Unit]
+Description=vps_mobail Android session (Waydroid headless)
+After=network-online.target waydroid-container.service
+Requires=waydroid-container.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/vps_mobail/android-up.sh
+ExecStop=/usr/bin/waydroid session stop
+
+[Install]
+WantedBy=multi-user.target

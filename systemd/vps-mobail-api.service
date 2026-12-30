@@ -1,0 +1,18 @@
+[Unit]
+Description=vps_mobail API - headless GUI programs and Android apps
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/vps_mobail/api.py --host 127.0.0.1 --port 8787
+Restart=always
+RestartSec=2
+Environment=VPS_MOBAIL_ROOT=/var/lib/vps_mobail
+Environment=VPS_MOBAIL_CONF=/etc/vps_mobail
+Environment=VPS_MOBAIL_LOG=/var/log/vps_mobail/api.log
+# the API starts Xvfb, x11vnc and websockify: keep it root, but never expose it publicly
+User=root
+
+[Install]
+WantedBy=multi-user.target
