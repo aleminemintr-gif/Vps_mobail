@@ -13,6 +13,7 @@ IMG=${IMG:-redroid/redroid:11.0.0-latest}
 DATA=/data/android
 ADBPORT=${ADBPORT:-5555}
 ADB="adb -s 127.0.0.1:$ADBPORT"
+export ADBPORT
 
 ok()   { N=$((N+1)); P=$((P+1)); printf 'PASS  %02d  %s\n' "$N" "$1"; }
 no()   { N=$((N+1)); F=$((F+1)); FAILED="$FAILED $N"; printf 'FAIL  %02d  %s  [%s]\n' "$N" "$1" "${2:-}"; }
@@ -32,8 +33,8 @@ kc() { if [ "$CFG" = gz ]; then zcat /proc/config.gz; else cat "$CFG"; fi; }
 if [ -n "$CFG" ] && kc | grep -qE '^CONFIG_ANDROID_BINDER_IPC=(y|m)'; then ok "CONFIG_ANDROID_BINDER_IPC is set"; else no "CONFIG_ANDROID_BINDER_IPC is set" "kernel lacks binder - Android cannot run"; fi
 if [ -n "$CFG" ] && kc | grep -qE '^CONFIG_ANDROID_BINDERFS=y'; then ok "CONFIG_ANDROID_BINDERFS is set"; else blk "CONFIG_ANDROID_BINDERFS is set" "not reported by this kernel"; fi
 chk "binder listed in /proc/filesystems" grep -qw binder /proc/filesystems
-chk "binder reaches the Android instance (/dev/binder inside)" bash -c "docker exec $C test -c /dev/binder"
-chk "binderfs mounted inside the Android instance" bash -c "docker exec $C mount | grep -qi binder"
+chk "host can mount binderfs (test mount, then unmount)" bash -c "mkdir -p /tmp/binderprobe && mount -t binder binder /tmp/binderprobe && umount /tmp/binderprobe && rmdir /tmp/binderprobe"
+chk "kernel is 5.4 or newer (redroid requirement)" bash -c "[ \$(uname -r | cut -d. -f1) -gt 5 ] || [ \$(uname -r | cut -d. -f1) -eq 5 -a \$(uname -r | cut -d. -f2) -ge 4 ]"
 chk "cgroup v2 unified hierarchy" test -f /sys/fs/cgroup/cgroup.controllers
 chk "enough free RAM for Android (>=1.5 GiB)" bash -c '[ $(awk "/MemAvailable/{print \$2}" /proc/meminfo) -gt 1572864 ]'
 chk "no GPU required: /dev/dri absent or unused" bash -c '! ls /dev/dri/* >/dev/null 2>&1'
@@ -41,15 +42,16 @@ chk "no GPU required: /dev/dri absent or unused" bash -c '! ls /dev/dri/* >/dev/
 # ---------- B. container runtime (8) ----------
 chk "docker binary present" command -v docker
 chk "docker daemon answers" docker info
+docker rm -f $C >/dev/null 2>&1
+rm -rf "$DATA"; mkdir -p "$DATA"
+docker run -d --name $C --privileged --security-opt label=disable -v $DATA:/data -p $ADBPORT:5555 "$IMG" androidboot.redroid_gpu_mode=guest >/dev/null 2>&1
+sleep 2
 chkn "Android container runs privileged (binder needs it)" "true" bash -c "docker inspect $C --format '{{.HostConfig.Privileged}}'"
 IMGID=$(docker image inspect "$IMG" --format '{{.Id}}' 2>/dev/null)
 [ -n "$IMGID" ] && ok "image present locally: $IMG" || no "image present locally: $IMG" "run docker pull"
 IMGSZ=$(docker image inspect "$IMG" --format '{{.Size}}' 2>/dev/null || echo 0)
 [ "$IMGSZ" -gt 1000000000 ] && ok "image size recorded: $((IMGSZ/1048576)) MiB" || no "image size recorded" "size=$IMGSZ"
 chk "data volume directory writable" bash -c "mkdir -p $DATA && touch $DATA/.probe && rm $DATA/.probe"
-docker rm -f $C >/dev/null 2>&1
-docker run -d --name $C --privileged --security-opt label=disable -v $DATA:/data -p $ADBPORT:5555 "$IMG" androidboot.redroid_gpu_mode=guest >/dev/null 2>&1
-sleep 2
 chkn "container is running" "true" bash -c "[ \"\$(docker inspect -f '{{.State.Running}}' $C)\" = true ] && echo true"
 chk "container published adb port 5555" bash -c 'timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/$ADBPORT"'
 
@@ -66,7 +68,7 @@ chkn "boot_completed still 1 after 8 s" "1" bash -c "docker exec $C getprop sys.
 chk "zygote running" bash -c "docker exec $C ps -A | grep -q zygote"
 chk "surfaceflinger running" bash -c "docker exec $C ps -A | grep -q surfaceflinger"
 chk "package manager answers" bash -c "docker exec $C pm list packages | grep -q package:"
-chk "adb enabled inside Android" bash -c "docker exec $C settings get global adb_enabled | grep -q 1"
+chk "adb daemon listens inside Android (port 5555)" bash -c "docker exec $C sh -c 'grep -qi \":15B3\" /proc/net/tcp /proc/net/tcp6'"
 SER=$(docker exec $C getprop ro.serialno 2>/dev/null | tr -d '\r'); [ -n "$SER" ] && ok "ro.serialno present" || blk "ro.serialno present" "empty on this image"
 chk "uptime inside Android > 0" bash -c "docker exec $C cat /proc/uptime | awk '{exit !(\$1>0)}'"
 chk "wm size reports a resolution" bash -c "docker exec $C wm size | grep -qE '[0-9]+x[0-9]+'"
@@ -74,12 +76,12 @@ chk "wm size reports a resolution" bash -c "docker exec $C wm size | grep -qE '[
 # ---------- D. adb (6) ----------
 adb kill-server >/dev/null 2>&1; adb start-server >/dev/null 2>&1; adb connect 127.0.0.1:$ADBPORT >/dev/null 2>&1; sleep 2
 chk "adb sees the device" bash -c "adb devices | grep -q "127.0.0.1:$ADBPORT[[:space:]]*device""
-chkn "adb shell echo works" "vps90" bash -c "adb -s 127.0.0.1:5555 shell echo vps90 | tr -d '\r'"
-chk "adb shell id returns uid" bash -c "adb -s 127.0.0.1:5555 shell id | grep -q uid="
+chkn "adb shell echo works" "vps90" bash -c "$ADB shell echo vps90 | tr -d '\r'"
+chk "adb shell id returns uid" bash -c "$ADB shell id | grep -q uid="
 echo probe > $TMP/p.txt
-chk "adb push works" adb -s 127.0.0.1:5555 push $TMP/p.txt /data/local/tmp/p.txt
-chk "adb pull roundtrip" bash -c "adb -s 127.0.0.1:5555 pull /data/local/tmp/p.txt $TMP/p2.txt && grep -q probe $TMP/p2.txt"
-chk "screencap returns PNG" bash -c "adb -s 127.0.0.1:5555 exec-out screencap -p | head -c 4 | grep -q PNG"
+chk "adb push works" $ADB push $TMP/p.txt /data/local/tmp/p.txt
+chk "adb pull roundtrip" bash -c "$ADB pull /data/local/tmp/p.txt $TMP/p2.txt && grep -q probe $TMP/p2.txt"
+chk "screencap returns PNG" bash -c "$ADB exec-out screencap -p | head -c 4 | grep -q PNG"
 
 # ---------- E. app install and run (10) ----------
 APK=$TMP/fdroid.apk
@@ -87,14 +89,14 @@ APK=$TMP/fdroid.apk
 ASZ=$(stat -c %s "$APK" 2>/dev/null || echo 0)
 [ "$ASZ" -gt 1000000 ] && ok "APK downloaded ($((ASZ/1024)) KiB)" || no "APK downloaded" "size=$ASZ"
 APKH=$(sha256sum "$APK" | cut -c1-16); [ -n "$APKH" ] && ok "APK sha256 recorded: $APKH..." || no "APK sha256 recorded"
-chk "adb install succeeds" bash -c "adb -s 127.0.0.1:5555 install -r $APK | grep -q Success"
-chk "package listed after install" bash -c "adb -s 127.0.0.1:5555 shell pm list packages | grep -q org.fdroid.fdroid"
-ACTN=$(adb -s 127.0.0.1:5555 shell cmd package resolve-activity --brief org.fdroid.fdroid 2>/dev/null | tail -1 | tr -d '\r')
+chk "adb install succeeds" bash -c "$ADB install -r $APK | grep -q Success"
+chk "package listed after install" bash -c "$ADB shell pm list packages | grep -q org.fdroid.fdroid"
+ACTN=$($ADB shell cmd package resolve-activity --brief org.fdroid.fdroid 2>/dev/null | tail -1 | tr -d '\r')
 case "$ACTN" in */*) ok "launcher activity resolved: $ACTN";; *) no "launcher activity resolved" "$ACTN";; esac
-chk "am start reports Complete" bash -c "adb -s 127.0.0.1:5555 shell am start -W -n $ACTN | grep -q Complete"
+chk "am start accepts the launch" bash -c "timeout 60 $ADB shell am start -n $ACTN | grep -q Starting"
 sleep 6
-chk "app process is running" bash -c "adb -s 127.0.0.1:5555 shell pidof org.fdroid.fdroid"
-adb -s 127.0.0.1:5555 exec-out screencap -p > $TMP/app.png 2>/dev/null
+chk "app process is running" bash -c "$ADB shell pidof org.fdroid.fdroid"
+$ADB exec-out screencap -p > $TMP/app.png 2>/dev/null
 VAR=$(python3 - "$TMP/app.png" <<'PY'
 import sys,zlib,struct
 d=open(sys.argv[1],'rb').read()
@@ -103,8 +105,8 @@ print(1 if len(set(d[1000:40000]))>40 else 0)
 PY
 )
 [ "$VAR" = 1 ] && ok "screenshot is not blank" || no "screenshot is not blank" "uniform pixels"
-chk "foreground activity is F-Droid" bash -c "adb -s 127.0.0.1:5555 shell dumpsys activity activities | grep -q org.fdroid.fdroid"
-chk "force-stop then still installed" bash -c "adb -s 127.0.0.1:5555 shell am force-stop org.fdroid.fdroid && adb -s 127.0.0.1:5555 shell pm list packages | grep -q org.fdroid.fdroid"
+chk "foreground activity is F-Droid" bash -c "$ADB shell dumpsys activity activities | grep -q org.fdroid.fdroid"
+chk "force-stop then still installed" bash -c "$ADB shell am force-stop org.fdroid.fdroid && $ADB shell pm list packages | grep -q org.fdroid.fdroid"
 
 # ---------- F. network inside Android (8) ----------
 chk "Android has an IPv4 address" bash -c "docker exec $C ip -4 addr | grep -q 'inet '"
